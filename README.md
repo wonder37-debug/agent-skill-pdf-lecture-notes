@@ -1,8 +1,8 @@
-# pdf-lecture-notes-zh
+# agent-skill-pdf-lecture-notes
 
 > 把中文 PDF 课件（大学课程讲义 / 幻灯片）提炼成结构清晰的中文 Markdown 学习笔记，并在**必要处嵌入完整图例**。
 >
-> 一个给 AI Agent 用的 [Agent Skill](https://code.claude.com/docs/en/skills)，也可纯手工按流程执行。
+> 一个给 AI Agent 用的 Agent Skill（skill 名：`pdf-lecture-notes-zh`），也可纯手工按流程执行。
 
 ---
 
@@ -26,8 +26,8 @@
 ## 安装
 
 ```bash
-git clone https://github.com/<you>/pdf-lecture-notes-zh.git
-cd pdf-lecture-notes-zh
+git clone https://github.com/wonder37-debug/agent-skill-pdf-lecture-notes.git
+cd agent-skill-pdf-lecture-notes
 
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt          # Linux / macOS
