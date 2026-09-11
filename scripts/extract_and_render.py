@@ -9,10 +9,10 @@
     _tmp/text_raw.txt     每页文本 + images/curves/rects/lines 计数
     _tmp/pages/pNN.png    整页渲染图（scale 倍）
 
-图形对象计数用于第 3 步筛选图例页：计数高的页大概率含图例。
+图形对象计数用于筛选图例页：计数高的页大概率含图例。
 --diagnose-deco 会额外找出"在多数页面上重复出现在相同坐标"的对象（页眉校名、
-页脚校徽），把这些 bbox 填进裁剪配置的 deco 字段——**这一步最容易漏，漏了
-裁剪框会一路被拉到页边**。
+页脚校徽），把这些 bbox 填进裁剪配置的 deco 字段；漏填会使 auto 模式的
+裁剪边界一路扩到页边。
 """
 from __future__ import annotations
 
@@ -25,13 +25,14 @@ import pypdfium2 as pdfium
 
 
 def diagnose_deco(pdf_path: str, min_ratio: float = 0.5, tol: float = 2.0) -> list[tuple]:
-    """找出"在多数页面上重复出现在相同坐标"的图形对象 —— 这些就是页眉校徽/页脚装饰。
+    """找出"在多数页面上重复出现在相同坐标"的图形对象 —— 页眉校名/页脚校徽等。
 
-    裁剪时最容易被漏掉的一步。PPT 型课件通常有**两个**固定角标
-    （如左上角校名 + 右下角校徽），只填了一个，裁剪框就会一路被拉到页边。
+    PPT 型课件通常有两个固定角标（如左上角校名 + 右下角校徽），需全部填入
+    figures.json 的 deco 字段；漏填会使裁剪边界一路扩到页边。
     返回可直接粘进 figures.json 的 bbox 列表。
     """
     counter: dict[tuple, list[int]] = {}
+    page_sizes: dict[int, tuple[float, float]] = {}
 
     def add(key, idx):
         counter.setdefault(key, []).append(idx)
@@ -39,6 +40,7 @@ def diagnose_deco(pdf_path: str, min_ratio: float = 0.5, tol: float = 2.0) -> li
     with pdfplumber.open(pdf_path) as pdf:
         n = len(pdf.pages)
         for idx, page in enumerate(pdf.pages):
+            page_sizes[idx] = (page.width, page.height)
             seen = set()
             for im in page.images:
                 seen.add((round(im["x0"], 1), round(im["top"], 1),
@@ -71,19 +73,20 @@ def diagnose_deco(pdf_path: str, min_ratio: float = 0.5, tol: float = 2.0) -> li
     for c in hits:
         x0, y0, x1, y1 = c["key"]
         w, h = x1 - x0, y1 - y0
+        # 用该对象所在页的实际尺寸判据，不再硬编码 720x405
+        pw, ph = page_sizes[min(c["pages"])]
         note = ""
-        if w * h > 0.7 * 720 * 405 or (h <= 8 and w > 0.6 * 720) or (w <= 8 and h > 0.6 * 405):
-            # 面积/形状判据已能自动排除，无需填进 deco（尺寸判据按 720x405 估，
-            # 若该文件页面尺寸不同，请以实际 page.width/height 为准）
+        if (w * h > 0.7 * pw * ph or (h <= 8 and w > 0.6 * pw)
+                or (w <= 8 and h > 0.6 * ph)):
             note = "  ← 已被面积/通栏规则自动排除，无需填 deco"
         else:
             deco_needed.append(c["key"])
         print(f"       出现 {len(c['pages']):>4} 页  bbox=({x0}, {y0}, {x1}, {y1})"
               f"  尺寸 {w:.0f}x{h:.0f}{note}")
 
-    print("       -> 必须填进 figures.json 各项 \"deco\" 字段的是：")
+    print("       -> 需填进 figures.json 各项 \"deco\" 字段的是：")
     print(f"          {json.dumps([list(k) for k in deco_needed])}")
-    print("       （漏填会把裁剪框一路拉到页边——务必两个角标都填上。）")
+    print("       （漏填会使 auto 模式的裁剪边界扩到页边，通常有两个角标。）")
     return deco_needed
 
 

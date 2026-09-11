@@ -37,6 +37,13 @@ import pypdfium2 as pdfium
 from PIL import Image, ImageDraw
 
 
+class NoFigureObjects(Exception):
+    """某页未找到任何图例图形对象（仅有装饰线/背景框）。
+
+    跳过该项而非中断整批，避免一个配置错误连累后续所有图例都不裁。
+    """
+
+
 # ---------- 几何工具 ----------
 def union(a, b):
     return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
@@ -58,12 +65,12 @@ def contains(outer, inner):
 def auto_bbox(page, deco, margin):
     """情形 A：图形对象联合 -> 吸收相邻文字 -> 外扩 -> 截断词吸收到不动点。
 
-    关键防坑：
+    要点：
       * 排除面积 >70% 页面的大背景框；
-      * 排除**通栏装饰线**（很细且横跨/纵贯大半页的标题下划线、页脚色带）。
-        这类对象面积接近 0，不会被"面积阈值"挡掉，一旦并入种子框会把
-        裁剪框拉到接近整页——必须在并集之前就剔除。
-      * 外扩时用检测到的通栏装饰线作为"护栏"，不让缓冲越进页脚色带之类区域。
+      * 排除通栏装饰线（很细且横跨/纵贯大半页的标题下划线、页脚色带）。
+        这类对象面积接近 0，面积阈值挡不住，一旦并入种子框会把裁剪框
+        拉到接近整页，必须在求并集之前剔除；
+      * 外扩时用检测到的通栏装饰线作为护栏，不让缓冲越进页脚色带之类区域。
     """
     PW, PH = page.width, page.height
 
@@ -97,8 +104,8 @@ def auto_bbox(page, deco, margin):
             boxes.append(b)
 
     if not boxes:
-        raise SystemExit("未找到任何图形对象（仅有装饰线/背景框）："
-                         "该页可能没有图例，或应改用 mode=bbox")
+        raise NoFigureObjects("未找到任何图形对象（仅有装饰线/背景框）："
+                              "该页可能没有图例，或应改用 mode=bbox")
 
     bbox = boxes[0]
     for b in boxes[1:]:
@@ -128,8 +135,8 @@ def auto_bbox(page, deco, margin):
         if b[0] >= bbox[2] and b[3] - b[1] > 0.6 * PH:   # 右侧竖线 -> 压 x1
             x1 = min(x1, b[0])
 
-    # 角标护栏：把角标排除出种子框**并不能**阻止它落进最终裁剪范围，
-    # 所以对"与图例完全不重叠"的角标，还要拿它压住外扩边界。
+    # 角标护栏：把角标排除出种子框并不能阻止它进入最终裁剪范围，
+    # 所以对"与图例完全不重叠"的角标，还要用它压住外扩边界。
     for b in deco:
         if intersects(b, bbox):
             print(f"    [警告] 角标 {tuple(round(v, 1) for v in b)} 与图例区域重叠，"
@@ -163,7 +170,7 @@ def auto_bbox(page, deco, margin):
 def apply_masks(img, masks, scale, ox, oy):
     """裁剪后局部遮盖（用于清除混入的校徽/装饰）。坐标以页面 pt 给出。
 
-    fill="bg" 时取整图的**出现次数最多的颜色**作为页面背景色——比固定采样某个
+    fill="bg" 时取整图中出现次数最多的颜色作为页面背景色，比固定采样某个
     像素更稳（这类课件背景常是 (242,242,242) 而非纯白，且图例可能贴到角落）。
     """
     if not masks:
@@ -197,34 +204,50 @@ def main() -> None:
         items = json.load(f)
 
     doc = pdfium.PdfDocument(args.pdf)
+    skipped: list[tuple[int, str, str]] = []
+    n_ok = 0
     with pdfplumber.open(args.pdf) as plumb:
         for it in items:
             pno = int(it["page"])
+            name = it.get("name", "?")
             page = plumb.pages[pno - 1]
             mode = it.get("mode", "auto")
             deco = [tuple(b) for b in it.get("deco", [])]
 
-            if mode == "auto":
-                box = auto_bbox(page, deco, it.get("margin", args.margin))
-            elif mode == "bbox":
-                box = tuple(float(v) for v in it["box"])
-            else:
-                raise SystemExit(f'未知 mode: {mode}（应为 "auto" 或 "bbox"）')
+            try:
+                if mode == "auto":
+                    box = auto_bbox(page, deco, it.get("margin", args.margin))
+                elif mode == "bbox":
+                    box = tuple(float(v) for v in it["box"])
+                else:
+                    raise NoFigureObjects(
+                        f'未知 mode: {mode}（应为 "auto" 或 "bbox"）')
 
-            x0, y0, x1, y1 = box
-            img = doc[pno - 1].render(scale=args.scale).to_pil()
-            crop = img.crop((int(x0 * args.scale), int(y0 * args.scale),
-                             int(x1 * args.scale), int(y1 * args.scale)))
-            apply_masks(crop, it.get("masks"), args.scale, x0, y0)
+                x0, y0, x1, y1 = box
+                img = doc[pno - 1].render(scale=args.scale).to_pil()
+                crop = img.crop((int(x0 * args.scale), int(y0 * args.scale),
+                                 int(x1 * args.scale), int(y1 * args.scale)))
+                apply_masks(crop, it.get("masks"), args.scale, x0, y0)
 
-            path = os.path.join(args.out, f'{it["name"]}.png')
-            crop.save(path)
-            print(f'P{pno:<3} {it["name"]:<28} {mode:<5} '
-                  f'box=({x0:.1f},{y0:.1f},{x1:.1f},{y1:.1f}) '
-                  f'{crop.size[0]}x{crop.size[1]} -> {path}')
+                path = os.path.join(args.out, f'{it["name"]}.png')
+                crop.save(path)
+                print(f'P{pno:<3} {it["name"]:<28} {mode:<5} '
+                      f'box=({x0:.1f},{y0:.1f},{x1:.1f},{y1:.1f}) '
+                      f'{crop.size[0]}x{crop.size[1]} -> {path}')
+                n_ok += 1
+            except NoFigureObjects as e:
+                skipped.append((pno, name, str(e)))
+                print(f'P{pno:<3} {name:<28} [跳过] {e}')
+                continue
 
-    print(f"\n共 {len(items)} 张。请逐张目视复核：四周无半个字、无断掉的边框/箭头、"
-          f"无混入的校徽或正文残片。")
+    print(f"\n共 {len(items)} 项，成功 {n_ok}，跳过 {len(skipped)}。")
+    if skipped:
+        print("跳过明细：")
+        for pno, name, msg in skipped:
+            print(f"  P{pno} {name}: {msg}")
+    if n_ok:
+        print("请逐张目视复核：四周无半个字、无断掉的边框/箭头、"
+              "无混入的校徽或正文残片。")
 
 
 if __name__ == "__main__":
