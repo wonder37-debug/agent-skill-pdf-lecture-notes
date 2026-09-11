@@ -1,7 +1,13 @@
 ---
 name: pdf-lecture-notes-zh
+display_name: 中文PDF课件学习笔记
+display_name_en: Chinese PDF Lecture Notes
 description: 把中文 PDF 课件（大学课程讲义/幻灯片）提炼为结构化中文 Markdown 学习笔记，裁剪并嵌入完整图例。当用户提供课件 PDF 并要求提炼笔记、导出 Markdown、整理讲义、做章节笔记或嵌入图例时使用。
+description_zh: 将中文 PDF 课件提炼为结构化 Markdown 学习笔记，自动裁剪并嵌入完整图例。
+description_en: Convert Chinese PDF lecture slides into structured Markdown study notes with fully cropped figures embedded.
+category: writing
 version: 1.0.0
+author: 汪一航
 license: MIT
 compatibility: 需要 python3 及 pdfplumber、pypdfium2、Pillow（见 requirements.txt）
 ---
