@@ -1,0 +1,25 @@
+# 中间产物（脚本默认输出目录）
+_tmp/
+out/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 生成的图例与笔记：按需取消注释，避免把个人课件产出提交上来
+# figures/
+# *-figures/
+# 机器学习-*.md
+# 笔记.md
+
+# 原始课件：版权内容，不要提交
+*.pdf
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

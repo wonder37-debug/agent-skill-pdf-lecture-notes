@@ -1,0 +1,28 @@
+[
+  {
+    "_comment": "mode=auto：图例由矢量线条/文字绘制。deco 必须填全（先跑 extract_and_render.py --diagnose-deco），漏填会把裁剪框拉到页边。",
+    "page": 29,
+    "name": "fig_example_auto",
+    "mode": "auto",
+    "margin": 40,
+    "deco": [[17.8, 20.2, 103.4, 60.7], [599.3, 368.4, 697.0, 399.6]]
+  },
+  {
+    "_comment": "mode=bbox：图例是一整块嵌入位图（PPT 导出常见），直接给精确框，别套 40pt 外扩。",
+    "page": 11,
+    "name": "fig_example_bbox",
+    "mode": "bbox",
+    "box": [388, 148, 652, 368]
+  },
+  {
+    "_comment": "角标压住图例一角时（脚本会打印 [警告]），用 masks 局部遮盖。第一条只遮到图例本体边界之外（背景色），第二条用彩框边框色补角。",
+    "page": 29,
+    "name": "fig_example_mask",
+    "mode": "bbox",
+    "box": [58, 206, 650, 386],
+    "masks": [
+      {"box": [608.5, 366, 650, 386], "fill": "bg"},
+      {"box": [601, 382, 608.5, 386], "fill": [0, 112, 192]}
+    ]
+  }
+]
