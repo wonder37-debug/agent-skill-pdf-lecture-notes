@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""步骤 1+2：提取全文与图形对象统计，并渲染整页图供复核。
+"""步骤 1：提取全文与图形对象统计，并渲染整页图供复核。
 
 用法:
     python scripts/extract_and_render.py 课件.pdf -o _tmp --scale 3
@@ -133,7 +133,7 @@ def main() -> None:
         print()
         diagnose_deco(args.pdf)
 
-    print("[3/3] 下一步：翻看渲染图挑图例页（只截真图），再按 SKILL.md 第 4 步裁剪。")
+    print("[3/3] 下一步：翻看渲染图挑图例页（只截真图），再按 SKILL.md 第 3 步裁剪。")
     if len(sizes) > 1:
         print("      注意：本文件页宽高不一致，裁剪时请按页动态读取 page.width/height。")
 

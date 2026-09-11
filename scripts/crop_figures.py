@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""步骤 4：配置驱动的图例裁剪（情形 A 自动 bbox / 情形 B 精确框 + 局部遮盖）。
+"""步骤 3：配置驱动的图例裁剪（情形 A 自动 bbox / 情形 B 精确框 + 局部遮盖）。
 
 用法:
     python scripts/crop_figures.py 课件.pdf figures.json -o figures --scale 3
