@@ -24,6 +24,20 @@ import pdfplumber
 import pypdfium2 as pdfium
 
 
+def _deco_candidate(b, PW, PH):
+    """粗筛：固定角标/通栏装饰线只会落在页面边缘带内。
+
+    课件里的表格动辄上千个格线 rect（实测遇过单页 10052 个），全量统计会慢到超时
+    （60 页含大表格的课件上直接跑不完）。装饰物位置有强先验——页眉、页脚、左右窄边，
+    或细长的通栏线——先用这个剪枝，再统计跨页重复。
+    """
+    x0, y0, x1, y1 = b
+    w, h = x1 - x0, y1 - y0
+    return (y1 <= 0.18 * PH or y0 >= 0.82 * PH
+            or x1 <= 0.08 * PW or x0 >= 0.92 * PW
+            or (h <= 8 and w > 0.6 * PW) or (w <= 8 and h > 0.6 * PH))
+
+
 def diagnose_deco(pdf_path: str, min_ratio: float = 0.5, tol: float = 2.0) -> list[tuple]:
     """找出"在多数页面上重复出现在相同坐标"的图形对象 —— 页眉校名/页脚校徽等。
 
@@ -41,14 +55,17 @@ def diagnose_deco(pdf_path: str, min_ratio: float = 0.5, tol: float = 2.0) -> li
         n = len(pdf.pages)
         for idx, page in enumerate(pdf.pages):
             page_sizes[idx] = (page.width, page.height)
+            PW, PH = page.width, page.height
             seen = set()
             for im in page.images:
                 seen.add((round(im["x0"], 1), round(im["top"], 1),
                           round(im["x1"], 1), round(im["bottom"], 1)))
             for coll in (page.curves, page.lines, page.rects):
                 for o in coll:
-                    seen.add((round(o["x0"], 1), round(o["top"], 1),
-                              round(o["x1"], 1), round(o["bottom"], 1)))
+                    key = (round(o["x0"], 1), round(o["top"], 1),
+                           round(o["x1"], 1), round(o["bottom"], 1))
+                    if _deco_candidate(key, PW, PH):
+                        seen.add(key)
             for key in seen:
                 add(key, idx)
 
