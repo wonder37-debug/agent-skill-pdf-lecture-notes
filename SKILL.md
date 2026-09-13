@@ -163,10 +163,15 @@ python scripts/crop_figures.py 课件.pdf figures.json -o figures --scale 3
 ### 第 6 步：校验图片引用
 
 ```bash
-python scripts/check_figures.py 笔记.md
+python scripts/check_figures.py 笔记.md           # 路径与可加载性校验
+python scripts/check_figures.py 笔记.md --edges   # 四边墨迹检测（推荐，必跑）
 ```
 
-校验笔记引用的图片全部存在且能被 PIL 加载（0 缺失才通过），并列出 `figures/` 下未被引用的孤儿文件。
+第一句校验笔记引用的图片全部存在且能被 PIL 加载（0 缺失才通过），并列出 `figures/` 下未被引用的孤儿文件。
+
+**`--edges` 是客观完整性判据，不能只靠目视复核**：它检查每张图**四边最外 3px 内是否有墨迹**，四边全 0 才算干净。边缘有墨迹 = 要么混入了页外元素（正文列、校徽、页脚色带），要么图例内容被裁掉了。
+
+> ⚠️ 为什么必须跑：看图工具（Read 等）可能**返回缓存的旧图**——重新裁剪后立刻看图，看到的可能仍是上一版，于是把已修好的图误判为"还有问题"、或把没修好的图误判为"已经好了"。`--edges` 直接读磁盘像素，不受缓存影响。
 
 墨迹扫描（bbox 模式定边界、masks 遮盖后复查时使用）：
 
@@ -174,6 +179,8 @@ python scripts/check_figures.py 笔记.md
 python scripts/check_figures.py 笔记.md --ink figures/fig_a.png --y0 69 --scale 3   # 逐行：找图例墨迹下界
 python scripts/check_figures.py 笔记.md --col figures/fig_a.png --x0 58 --scale 3   # 逐列：找右边界 / 校徽起始列
 ```
+
+**用 `--ink` 找上下边界时，要扫出"连续空白行区间"再取边界值**，不要凭肉眼估——正文行之间、图注与正文之间通常都只有 **4~8pt** 的空白带。定位步骤：先扫一遍打印逐行墨迹，找到 `dark=0` 的连续行区间，取该空白带**偏上**的位置作为 `y1`（保住图注、避开正文）。
 
 ### 第 7 步：清理中间文件
 
@@ -194,6 +201,10 @@ python scripts/check_figures.py 笔记.md --col figures/fig_a.png --x0 58 --scal
 | PPT 文本抽取顺序错乱、公式丢失 | 结合渲染图判断版面，关键公式对照渲染页核准 |
 | 截了纯文字页或与正文重复的图 | 执行第 2 步"只截真图"标准 |
 | 图片路径用了绝对路径 | 用 `figures/xxx.png` 相对路径，便于笔记整体移动 |
+| 只靠目视复核、被看图工具的缓存旧图骗了 | 重裁后立刻看图可能看到上一版 → 必须跑 `check_figures.py --edges` 做客观检测 |
+| 裁剪框底部混进页脚色带（横贯页面的彩色带） | 页脚带通常在 y ≥ 399.5pt（页高 405）→ `y1` 取 ≤ 398；量墨迹时也要排除 y≥399 的行 |
+| 图注与正文行分不清，`y1` 取错带进半行正文 | 逐行墨迹统计找**连续空白行区间**再取边界；两者之间常只有 4~8pt 空白，不能凭肉眼估 |
+| 测量 ROI 给窄了，读数贴在 ROI 边上却当成真边界 | 读数与 ROI 边界相差 <2pt 说明还没测到真边界，放宽 ROI 重测 |
 | 忘了清理 `_tmp/` | 第 7 步强制检查 |
 
 ## 仓库结构
