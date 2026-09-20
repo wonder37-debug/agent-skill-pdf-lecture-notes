@@ -183,6 +183,16 @@ def apply_masks(img, masks, scale, ox, oy):
     d = ImageDraw.Draw(img)
     for m in masks:
         x0, y0, x1, y1 = m["box"]
+        # 校验：掩膜框必须"正着写"（x1>x0、y1>y0），且应与裁剪框有交集。
+        # 写反了（如 [597,364,574,399]）不会报错但结果诡异——第十章的教训是
+        # 那时整张图看起来"没更新"，白白排查了很久。这里显式拦下来。
+        if x1 <= x0 or y1 <= y0:
+            print(f"    [错误] 掩膜框写反了：{m['box']}（要求 x1>x0 且 y1>y0），已跳过该掩膜")
+            continue
+        if x1 <= ox or y1 <= oy or x0 >= ox + img.width / scale or y0 >= oy + img.height / scale:
+            print(f"    [提示] 掩膜框 {m['box']} 与裁剪框(原点 {ox},{oy})无交集，"
+                  f"说明本图不需要这块遮盖，可以从配置里删掉")
+            continue
         fill = m.get("fill", "bg")
         if fill == "bg":
             fill = bg
