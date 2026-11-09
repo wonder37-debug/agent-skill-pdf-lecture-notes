@@ -136,7 +136,7 @@ python scripts/crop_figures.py 课件.pdf figures.json -o figures --scale 3
 
 #### 命名
 
-`figures/fig_<语义名>.png`，英文小写下划线，名字体现图例内容。
+脚本把配置中的 `name` 原样用作文件名。例如 `"name": "fig_a"` 会生成 `figures/fig_a.png`。如需 `fig_` 前缀，请在 `name` 中写出。建议用英文小写和下划线，名字体现图例内容。
 
 ### 第 4 步：目视复核裁剪结果
 
