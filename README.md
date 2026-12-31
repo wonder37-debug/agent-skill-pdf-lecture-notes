@@ -1,16 +1,18 @@
 # agent-skill-pdf-lecture-notes
 
-把中文 PDF 课件（大学课程讲义/幻灯片）提炼为结构化、直白易懂的中文 Markdown 学习笔记的 Agent Skill（skill 名：`pdf-lecture-notes-zh`），在对应知识点下嵌入完整裁剪的图例与算法流程原图，并支持一键校验与 ZIP 打包交付。也可按 [SKILL.md](./SKILL.md) 的流程纯手工执行。
+把中文或双语 PDF 课件（大学课程讲义/幻灯片/教材章节）提炼为结构化、直白易懂的中文 Markdown 学习笔记的 Agent Skill（skill 名：`pdf-lecture-notes-zh`），在对应知识点下嵌入完整裁剪的图例与算法流程原图，并支持网格拼图总览与 ZIP 打包复验。也可按 [SKILL.md](./SKILL.md) 的流程纯手工执行。
 
 ## 特性
 
-- **算法流程框图优先截原图**：规范伪代码/算法流程（输入 / 过程 / 输出）直接截取课件原图嵌入，避免手写重抄；正文聚焦直观机制解读与易错点。
-- **四种图例裁剪模式**：
+- **双类视觉提取规范**：明确区分「图形图例」与「形式化算法框（输入 / 过程 / 输出）」，算法流程一律裁剪课件原图嵌入，禁止手写代码块替代或重复抄写。
+- **四种裁剪模式 + 背景感知自动裁边**：
   - `auto`：图形对象联合 bbox → 文字吸收到不动点 → 截断词校验到零截断；
   - `bbox` + `masks`：整块位图精确裁切与局部角标遮盖；
-  - `embedded`：直接提取 PDF 底层原生高清位图并自动去边留白，绕开 PPT 放大批注框或校徽遮挡；
+  - `trim` / `pad`（支持单图配置或 `--trim --pad` 全局参数）：自动识别局部背景色（兼容 `#F5F5F5` / `#F2F2F2` 等非纯白底色，自动避开闭合细边框），裁去多余白边并补齐统一留白；
+  - `embedded`：直接提取 PDF 底层原生高清位图，绕开 PPT 放大批注框或校徽遮挡；
   - `grid`：将同页多张错位迭代子图按指定顺序拼成紧凑的多列网格图。
-- **可程序化校验与一键打包**：图片路径与可加载性检查、孤儿文件检查、四边墨迹客观检测（`--edges`）、逐行/逐列墨迹扫描（`--ink`/`--col`）、总览缩略图拼图（`--contact-sheet`），以及 ZIP 打包加解压实测（`--zip`）。
+- **网格拼图总览与客观校验**：支持 `--dir <目录> --contact-sheet` 在写笔记前一次性目视复核所有裁剪图，配合引用校验、分目录孤儿图片检查（`--strict-orphans`）、四边墨迹检测（`--edges`）与逐行/逐列墨迹扫描（`--ink`/`--col`）。
+- **独立 ZIP 打包与解压复验**：`scripts/package_notes.py`（也可通过 `check_figures.py --zip` 调用）打包前严格校验引用、目录内路径安全与可选四边墨迹，生成 ZIP 后自动解压到临时目录逐张复验像素可读。
 - **面向复习的笔记结构**：直白中文概括 + 重点难点注解 + 课件勘误注 + 对比表格 + 章末「重点回顾与易混淆点」与「课后自检清单」。
 - **依赖轻量**：`pdfplumber` + `pypdfium2` + `Pillow` + `pypdf`，无需 OCR、numpy 或云端服务。
 
@@ -33,27 +35,31 @@ python3 -m venv .venv
 # 1) 提取全文 + 图形统计，渲染所有页面，诊断固定角标（页眉/页脚校徽）
 python scripts/extract_and_render.py 课件.pdf -o _tmp --scale 3 --diagnose-deco
 
-# 2) 翻看 _tmp/pages/*.png，按 SKILL.md 第 2 步的标准挑出值得截的图例页与算法框图页
+# 2) 翻看 _tmp/pages/*.png，按 SKILL.md 第 2 步的标准挑出图形图例页与算法框图页
 
-# 3) 编写裁剪配置并批量裁剪（auto / bbox / masks / embedded / grid）
+# 3) 编写裁剪配置并批量裁剪（auto / bbox / masks / trim / embedded / grid）
 python scripts/crop_figures.py 课件.pdf figures.json -o figures --scale 3
 
-# 4) 交付前校验、生成总览拼图、按需打包 ZIP 并解压验证
-python scripts/check_figures.py 笔记.md --edges
-python scripts/check_figures.py 笔记.md --contact-sheet _tmp/qa.png
-python scripts/check_figures.py 笔记.md --zip 章节名_学习笔记.zip
+# 4) 生成网格拼图总览一次性目视复核
+python scripts/check_figures.py --dir figures --contact-sheet _tmp/contact_sheet.png
+
+# 5) 撰写 Markdown 笔记后执行交付前校验
+python scripts/check_figures.py 笔记.md --strict-orphans --edges
+
+# 6) （可选）打包独立 ZIP 并自动解压复验
+python scripts/package_notes.py 笔记.md -o 章节名_学习笔记.zip --check-edges
 ```
 
 ## 工作流
 
 ```
-① 抽文本 + 图形统计 + 整页渲染 ──► ② 挑图例页（含算法流程框图）
+① 抽文本 + 图形统计 + 整页渲染 ──► ② 挑图例页（图形图例 + 算法框图）
                                           │
                                           ▼
-      ⑤ 写直白易懂的 Markdown ◄── ③④ 裁剪/提取图例 + 拼图与目视复核
+      ⑤ 写直白易懂的 Markdown ◄── ③④ 裁剪/提取图例 + 拼图总览目视复核
                                           │
                                           ▼
-        ⑥ 校验引用 / 四边墨迹 / 打包 ZIP ──► ⑦ 清理中间文件
+        ⑥ 校验引用与四边墨迹 ──► ⑦ （可选）打包 ZIP 复验并清理中间文件
 ```
 
 每一步的判据与操作细节见 [SKILL.md](./SKILL.md)。
@@ -63,8 +69,9 @@ python scripts/check_figures.py 笔记.md --zip 章节名_学习笔记.zip
 | 脚本 | 作用 |
 | --- | --- |
 | `scripts/extract_and_render.py` | 提取每页文本与 `images/curves/rects/lines` 计数，整页渲染；`--diagnose-deco` 诊断页眉/页脚固定角标，输出可直接填入配置的 bbox 列表 |
-| `scripts/crop_figures.py` | 配置驱动裁剪：`auto` 确定性零截断 bbox、`bbox` 精确框 + `masks` 局部遮盖、`embedded` 底层原生高清位图提取、`grid` 多子图网格拼接；单项出错跳过、不中断整批 |
-| `scripts/check_figures.py` | 图片路径与可加载性校验、孤儿文件检查、四边墨迹检测（`--edges`）、逐行/逐列墨迹扫描（`--ink`/`--col`）、总览拼图（`--contact-sheet`）与 ZIP 打包解压实测（`--zip`） |
+| `scripts/crop_figures.py` | 配置驱动裁剪：`auto` 确定性零截断 bbox、`bbox` 精确框 + `masks` 局部遮盖、`trim`/`pad` 背景感知自动裁边、`embedded` 底层原生高清位图提取、`grid` 多子图网格拼接；单项出错跳过、不中断整批 |
+| `scripts/check_figures.py` | 网格拼图总览（`--dir` / `--contact-sheet`）、引用与分目录孤儿图片校验（`--strict-orphans`）、四边墨迹检测（`--edges`）、逐行/逐列墨迹扫描（`--ink`/`--col`）与可选 `--zip` |
+| `scripts/package_notes.py` | 将 Markdown 笔记与配图按相对路径打包为 ZIP，校验路径安全且不覆盖输入文件，并自动解压到临时目录复验 |
 
 ## 裁剪配置
 
@@ -85,6 +92,9 @@ python scripts/check_figures.py 笔记.md --zip 章节名_学习笔记.zip
      {"box": [601, 382, 608.5, 386], "fill": [0, 112, 192]}
    ]},
 
+  {"page": 15, "name": "fig_alg_example", "mode": "bbox",
+   "box": [48, 72, 672, 368], "trim": true, "pad": 12},
+
   {"page": 37, "name": "fig_alg_example_embedded", "mode": "embedded",
    "trim": true, "pad": 16},
 
@@ -92,12 +102,6 @@ python scripts/check_figures.py 笔记.md --zip 章节名_学习笔记.zip
    "cols": 2, "order": [1, 2, 0, 3], "min_size": [300, 250], "pad": 24}
 ]
 ```
-
-- `mode: "auto"`：图例由矢量线条 + 文字标签绘制时用，脚本执行确定性 bbox 算法。`deco` 用 `--diagnose-deco` 的输出填全，漏填会使裁剪边界扩到页边。
-- `mode: "bbox"`：图例是一整块嵌入位图时用（PPT 导出型课件常见），直接给精确框。
-- `masks`：裁剪后局部遮盖，用于清除压在图例角上的校徽。`fill: "bg"` 自动取图中出现次数最多的颜色作为背景色（这类课件背景常是 `(242, 242, 242)` 而非纯白）。遮盖框只能落在图例本体之外，否则会啃掉图例边框。
-- `mode: "embedded"`：直接提取 PDF 页面底层的原生高清位图并自动去边留白，适合算法框图被上层 PPT 批注框或校徽遮挡的情形。
-- `mode: "grid"`：提取同页多张原生子图并按 `order` 顺序拼成紧凑的 `cols` 列网格，适合多轮迭代过程图。
 
 ## 适用范围
 

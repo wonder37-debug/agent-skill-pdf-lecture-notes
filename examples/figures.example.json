@@ -26,6 +26,15 @@
     ]
   },
   {
+    "_comment": "算法框/非纯白底色课件：用 trim=true 自动识别局部背景色（如 #F5F5F5/#F2F2F2）裁去多余边距并补齐统一留白 pad。",
+    "page": 15,
+    "name": "fig_alg_example",
+    "mode": "bbox",
+    "box": [48, 72, 672, 368],
+    "trim": true,
+    "pad": 12
+  },
+  {
     "_comment": "mode=embedded：直接提取 PDF 页面底层的原生高清位图（默认选面积最大者，也可用 image_index 指定）。适合算法框图被 PPT 放大批注框遮挡、或被校徽压住的情形。",
     "page": 37,
     "name": "fig_alg_example_embedded",

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""步骤 3：配置驱动的图例裁剪（auto / bbox / masks / embedded / grid）。
+"""步骤 3：配置驱动的图例裁剪（auto / bbox / masks / embedded / grid + 背景感知裁边）。
 
 用法:
     python scripts/crop_figures.py 课件.pdf figures.json -o figures --scale 3
+    python scripts/crop_figures.py 课件.pdf figures.json -o figures --scale 3 --trim --pad 12
 
-figures.json 为数组，每项支持四种模式：
+figures.json 为数组，每项支持以下配置：
 
     [
       {"page": 19, "name": "fig_b", "mode": "auto", "margin": 40},
@@ -14,25 +15,29 @@ figures.json 为数组，每项支持四种模式：
          {"box": [608.5, 366, 650, 386],   "fill": "bg"},
          {"box": [601, 382, 608.5, 386],   "fill": [0, 112, 192]}
        ]},
-      {"page": 37, "name": "fig_alg", "mode": "embedded", "trim": true, "pad": 16},
+      {"page": 15, "name": "fig_alg_1", "mode": "bbox", "box": [48, 72, 672, 368],
+       "trim": true, "pad": 12},
+      {"page": 37, "name": "fig_alg_raw", "mode": "embedded", "trim": true, "pad": 16},
       {"page": 44, "name": "fig_iter", "mode": "grid", "cols": 2,
        "order": [1, 2, 0, 3], "min_size": [300, 250], "pad": 24}
     ]
 
 字段说明:
     page        1 起的页码
-    name        输出文件名（不含扩展名），建议 fig_<语义名>
+    name        输出文件名（不含扩展名），建议 fig_<语义名> 或 fig_alg_<语义名>
     mode        "auto"     = 矢量/图文联合 bbox + 文字吸收到不动点（零截断）
-                "bbox"     = 直接给定精确框（整块嵌入位图用这个）
+                "bbox"     = 直接给定精确框（整块嵌入位图/算法框用这个）
                 "embedded" = 直接提取 PDF 底层原生高清位图（绕开上层批注框/水印遮挡）
                 "grid"     = 提取同页多张原生子图并按指定顺序拼成 N 列网格
     box         mode=bbox 时的裁剪框 [x0, y0, x1, y1]，单位 pt
     margin      mode=auto 时的外扩缓冲（默认 40pt）
     deco        mode=auto 时排除的固定角标 bbox 列表，如 [[826.8, 9.8, 956.3, 63.2]]
     masks       可选（auto/bbox）。裁剪后局部遮盖：fill 为 "bg"（采样背景色）或 [r, g, b]
+    trim        可选（auto/bbox 默认 false；embedded/grid 默认 true）。
+                自动检测局部背景色（兼容非纯白底如 #F5F5F5/#F2F2F2），裁去多余边距并补齐留白
+    pad         可选（auto/bbox 默认 12，embedded 默认 16，grid 默认 24）。外留白/子图间距（px）
+    trim_tol    可选（默认 16）。trim=true 时判定背景色的 RGB 容差
     image_index 可选（embedded）。0 起索引指定原生位图；不填则自动选面积最大者
-    trim        可选（embedded/grid，默认 true）。是否按背景色自动裁去多余白边
-    pad         可选（embedded 默认 16，grid 默认 24）。外留白/子图间距（px）
     cols        可选（grid，默认 2）。网格列数
     order       可选（grid）。筛选后子图的排列顺序（0 起索引列表）
     min_size    可选（embedded/grid）。过滤小图标的最小宽高 [w, h]（px）
@@ -40,6 +45,7 @@ figures.json 为数组，每项支持四种模式：
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import io
 import json
 import math
@@ -47,14 +53,16 @@ import os
 
 import pdfplumber
 import pypdfium2 as pdfium
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageOps, PngImagePlugin
+
+BG_META_KEY = "pdf_lecture_notes_bg"
 
 
 class NoFigureObjects(Exception):
     """某页未找到可用图例对象（跳过该项而非中断整批）。"""
 
 
-# ---------- 几何工具 ----------
+# ---------- 几何与色彩工具 ----------
 def union(a, b):
     return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
 
@@ -84,28 +92,172 @@ def to_rgb(im: Image.Image, bg: tuple[int, int, int] = (255, 255, 255)) -> Image
     return im.convert("RGB")
 
 
-def dominant_bg(im: Image.Image) -> tuple[int, int, int]:
-    """取整图中出现次数最多的颜色作为背景色。"""
-    rgb = to_rgb(im)
+def _ring_counter(px, w: int, h: int, inset: int) -> Counter:
+    """统计距外边界 inset 像素的矩形环像素颜色分布。"""
+    c: Counter = Counter()
+    if w <= 2 * inset or h <= 2 * inset:
+        return c
+    x0, x1 = inset, w - 1 - inset
+    y0, y1 = inset, h - 1 - inset
+    for x in range(x0, x1 + 1):
+        c[px[x, y0]] += 1
+        if y1 != y0:
+            c[px[x, y1]] += 1
+    for y in range(y0 + 1, y1):
+        c[px[x0, y]] += 1
+        if x1 != x0:
+            c[px[x1, y]] += 1
+    return c
+
+
+def _color_dist(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[2] - b[2]))
+
+
+def _is_enclosing_frame(rgb: Image.Image, tol: int = 16) -> tuple[bool, tuple[int, int, int] | None]:
+    """检测图像最外 1~2px 是否为闭合细边框（例如紧贴算法框外沿裁剪的 1px 黑框）。
+
+    若外圈像素高度一致且与紧邻内圈颜色明显不同，说明外圈是图例边框而非页面背景，
+    返回 (True, 内圈背景色) 以便保留边框并用内圈背景色补白。
+    """
+    w, h = rgb.size
+    if w < 6 or h < 6:
+        return False, None
+    px = rgb.load()
+    outer = _ring_counter(px, w, h, 0)
+    if not outer:
+        return False, None
+    outer_color, outer_cnt = outer.most_common(1)[0]
+    outer_total = sum(outer.values())
+    if outer_cnt / outer_total < 0.90:
+        return False, None
+
+    # 向内探测 1~2px，看是否存在与外圈颜色明显不同的背景环
+    for inset in (1, 2):
+        inner = _ring_counter(px, w, h, inset)
+        if not inner:
+            continue
+        inner_color, inner_cnt = inner.most_common(1)[0]
+        inner_total = sum(inner.values())
+        if _color_dist(outer_color, inner_color) > tol and inner_cnt / inner_total >= 0.70:
+            return True, inner_color
+    return False, None
+
+
+def detect_bg_color(img: Image.Image, tol: int = 16) -> tuple[int, int, int]:
+    """检测图像局部背景色，兼容非纯白课件底色（如 #F5F5F5 / #F2F2F2）。
+
+    要点：
+      * 先检测最外圈是否为闭合细边框（防止紧贴 1px 黑框裁剪时把黑框误判为背景色）；
+      * 否则优先取外圈像素众数（避开图内大面积深色色块）；
+      * 若外圈像素高度杂乱（众数占比 <50%），退化为整图众数。
+    """
+    rgb = to_rgb(img)
+    is_frame, inner_bg = _is_enclosing_frame(rgb, tol=tol)
+    if is_frame and inner_bg is not None:
+        return inner_bg
+
+    w, h = rgb.size
+    px = rgb.load()
+    border = _ring_counter(px, w, h, 0)
+    if border:
+        top_color, top_cnt = border.most_common(1)[0]
+        if top_cnt / sum(border.values()) >= 0.50:
+            return top_color
+
     colors = rgb.getcolors(maxcolors=1 << 24)
     if colors:
         return max(colors, key=lambda t: t[0])[1]
-    return rgb.getpixel((2, 2))
+    return px[min(2, w - 1), min(2, h - 1)]
 
 
-def auto_trim(im: Image.Image, pad: int = 16, tol: int = 20) -> Image.Image:
-    """按主导背景色裁去多余留白，并补齐四边均匀内边距。"""
-    rgb = to_rgb(im)
-    bg = dominant_bg(rgb)
-    diff = ImageChops.difference(rgb, Image.new("RGB", rgb.size, bg)).convert("L")
-    mask = diff.point(lambda v: 255 if v > tol else 0)
+def _check_boundary_ink(rgb: Image.Image, bg: tuple[int, int, int], tol: int = 16) -> dict[str, int]:
+    """检查图像四条最外边界（1px）上有多少前景像素触边。"""
+    w, h = rgb.size
+    px = rgb.load()
+
+    def is_ink(x: int, y: int) -> bool:
+        c = px[x, y]
+        return _color_dist(c, bg) > tol
+
+    return {
+        "上": sum(1 for x in range(w) if is_ink(x, 0)),
+        "下": sum(1 for x in range(w) if is_ink(x, h - 1)),
+        "左": sum(1 for y in range(h) if is_ink(0, y)),
+        "右": sum(1 for y in range(h) if is_ink(w - 1, y)),
+    }
+
+
+def auto_trim_with_meta(
+    img: Image.Image,
+    pad: int = 12,
+    tol: int = 16,
+    preserve_clip_evidence: bool = True,
+) -> tuple[Image.Image, tuple[int, int], list[str], tuple[int, int, int]]:
+    """背景感知自动裁边并补齐统一留白，同时返回坐标偏移、触边告警与背景色。
+
+    返回:
+        (output_img, (dx_px, dy_px), clipped_sides, bg_color)
+        其中 (dx_px, dy_px) 为新图左上角相对原图左上角的像素偏移：
+        new_x0_pt = orig_x0_pt + dx_px / scale
+        new_y0_pt = orig_y0_pt + dy_px / scale
+
+    安全机制：
+        当 preserve_clip_evidence=True 且原图并非完整闭合边框、却有前景像素触及
+        裁剪边界时，对触边方向**不补白**，避免补白把被裁切的内容掩盖成 --edges
+        通过的假象。
+    """
+    rgb = to_rgb(img)
+    is_frame, inner_bg = _is_enclosing_frame(rgb, tol=tol)
+    bg = inner_bg if (is_frame and inner_bg is not None) else detect_bg_color(rgb, tol=tol)
+
+    clipped_sides: list[str] = []
+    if preserve_clip_evidence and not is_frame:
+        edge_hits = _check_boundary_ink(rgb, bg, tol=tol)
+        clipped_sides = [side for side, cnt in edge_hits.items() if cnt > 0]
+
+    bg_img = Image.new("RGB", rgb.size, bg)
+    diff = ImageChops.difference(rgb, bg_img)
+    r, g, b = diff.split()
+    mask = ImageChops.lighter(ImageChops.lighter(r, g), b).point(
+        lambda v: 255 if v > tol else 0
+    )
     bbox = mask.getbbox()
-    cropped = rgb.crop(bbox) if bbox else rgb
-    if pad <= 0:
-        return cropped
-    out = Image.new("RGB", (cropped.width + 2 * pad, cropped.height + 2 * pad), bg)
-    out.paste(cropped, (pad, pad))
-    return out
+    if not bbox:
+        return rgb, (0, 0), clipped_sides, bg
+
+    bx0, by0, bx1, by1 = bbox
+    trimmed = rgb.crop(bbox)
+
+    pad_left = 0 if "左" in clipped_sides else max(0, pad)
+    pad_top = 0 if "上" in clipped_sides else max(0, pad)
+    pad_right = 0 if "右" in clipped_sides else max(0, pad)
+    pad_bottom = 0 if "下" in clipped_sides else max(0, pad)
+
+    if any((pad_left, pad_top, pad_right, pad_bottom)):
+        trimmed = ImageOps.expand(
+            trimmed, border=(pad_left, pad_top, pad_right, pad_bottom), fill=bg
+        )
+
+    dx_px = bx0 - pad_left
+    dy_px = by0 - pad_top
+    return trimmed, (dx_px, dy_px), clipped_sides, bg
+
+
+def auto_trim(img: Image.Image, pad: int = 12, tol: int = 16) -> Image.Image:
+    """背景感知自动裁边并补齐统一留白的简化接口。"""
+    trimmed, _, _, _ = auto_trim_with_meta(img, pad=pad, tol=tol, preserve_clip_evidence=True)
+    return trimmed
+
+
+def _save_png(img: Image.Image, path: str, bg: tuple[int, int, int] | None = None) -> None:
+    """保存 PNG；如提供 bg 则写入元数据，供 check_figures.py --edges 保持一致背景基准。"""
+    if bg is not None:
+        meta = PngImagePlugin.PngInfo()
+        meta.add_text(BG_META_KEY, f"{bg[0]},{bg[1]},{bg[2]}")
+        img.save(path, pnginfo=meta)
+    else:
+        img.save(path)
 
 
 def auto_bbox(page, deco, margin):
@@ -221,11 +373,15 @@ def apply_masks(img, masks, scale, ox, oy):
     """
     if not masks:
         return
-    bg = dominant_bg(img)
+    rgb = to_rgb(img)
+    colors = rgb.getcolors(maxcolors=1 << 24)
+    if colors:
+        bg = max(colors, key=lambda t: t[0])[1]
+    else:
+        bg = rgb.getpixel((min(2, rgb.width - 1), min(2, rgb.height - 1)))
     d = ImageDraw.Draw(img)
     for m in masks:
         x0, y0, x1, y1 = m["box"]
-        # 校验：掩膜框必须"正着写"（x1>x0、y1>y0），且应与裁剪框有交集。
         if x1 <= x0 or y1 <= y0:
             print(f"    [错误] 掩膜框写反了：{m['box']}（要求 x1>x0 且 y1>y0），已跳过该掩膜")
             continue
@@ -262,7 +418,9 @@ def _load_embedded_images(reader_box: dict, pdf_path: str, pno: int) -> list[Ima
     return imgs
 
 
-def extract_embedded(reader_box: dict, pdf_path: str, pno: int, it: dict) -> tuple[Image.Image, str]:
+def extract_embedded(
+    reader_box: dict, pdf_path: str, pno: int, it: dict
+) -> tuple[Image.Image, str, tuple[int, int, int] | None]:
     """mode=embedded：提取底层原生高清位图，绕开上层 PPT 批注框/校徽遮挡。"""
     imgs = _load_embedded_images(reader_box, pdf_path, pno)
     if not imgs:
@@ -287,17 +445,22 @@ def extract_embedded(reader_box: dict, pdf_path: str, pno: int, it: dict) -> tup
         note = f"auto_idx={idx}/{len(imgs)}"
 
     pad = int(it.get("pad", 16))
+    tol = int(it.get("trim_tol", 16))
+    bg: tuple[int, int, int] | None = None
     if it.get("trim", True):
-        chosen = auto_trim(chosen, pad=pad)
+        # 原生整图本身已是完整 XObject，无需把原生图边缘误判为手工裁切
+        chosen, _, _, bg = auto_trim_with_meta(
+            chosen, pad=pad, tol=tol, preserve_clip_evidence=False
+        )
     elif pad > 0:
-        bg = dominant_bg(chosen)
-        canvas = Image.new("RGB", (chosen.width + 2 * pad, chosen.height + 2 * pad), bg)
-        canvas.paste(chosen, (pad, pad))
-        chosen = canvas
-    return chosen, note
+        bg = detect_bg_color(chosen, tol=tol)
+        chosen = ImageOps.expand(chosen, border=pad, fill=bg)
+    return chosen, note, bg
 
 
-def extract_grid(reader_box: dict, pdf_path: str, pno: int, it: dict) -> tuple[Image.Image, str]:
+def extract_grid(
+    reader_box: dict, pdf_path: str, pno: int, it: dict
+) -> tuple[Image.Image, str, tuple[int, int, int]]:
     """mode=grid：将同页多张原生子图按指定顺序拼成紧凑的 N 列网格图。"""
     imgs = _load_embedded_images(reader_box, pdf_path, pno)
     min_w, min_h = it.get("min_size", [200, 150])
@@ -320,8 +483,12 @@ def extract_grid(reader_box: dict, pdf_path: str, pno: int, it: dict) -> tuple[I
     else:
         panels = filtered
 
+    tol = int(it.get("trim_tol", 16))
     if it.get("trim", True):
-        panels = [auto_trim(p, pad=8) for p in panels]
+        panels = [
+            auto_trim_with_meta(p, pad=8, tol=tol, preserve_clip_evidence=False)[0]
+            for p in panels
+        ]
 
     cols = max(1, int(it.get("cols", 2)))
     rows = math.ceil(len(panels) / cols)
@@ -340,7 +507,7 @@ def extract_grid(reader_box: dict, pdf_path: str, pno: int, it: dict) -> tuple[I
         y = pad + r * (cell_h + pad) + (cell_h - panel.height) // 2
         canvas.paste(panel, (x, y))
 
-    return canvas, f"panels={len(panels)} {rows}x{cols}"
+    return canvas, f"panels={len(panels)} {rows}x{cols}", bg
 
 
 def main() -> None:
@@ -350,6 +517,10 @@ def main() -> None:
     ap.add_argument("-o", "--out", default="figures", help="图例输出目录")
     ap.add_argument("--scale", type=float, default=3.0, help="渲染倍率（默认 3）")
     ap.add_argument("--margin", type=float, default=40, help="mode=auto 的外扩缓冲 pt")
+    ap.add_argument("--trim", action="store_true",
+                    help="全局开启背景感知自动裁边并补齐统一留白（单图也可通过 trim 字段开启）")
+    ap.add_argument("--pad", type=int, default=12,
+                    help="开启自动裁边时四周补齐的统一留白像素数（默认 12）")
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
@@ -380,18 +551,36 @@ def main() -> None:
                     crop = img.crop((int(x0 * args.scale), int(y0 * args.scale),
                                      int(x1 * args.scale), int(y1 * args.scale)))
                     apply_masks(crop, it.get("masks"), args.scale, x0, y0)
-                    crop.save(path)
+
+                    do_trim = it.get("trim", args.trim)
+                    bg_meta: tuple[int, int, int] | None = None
+                    adj_x0, adj_y0 = x0, y0
+                    trim_note = ""
+                    if do_trim:
+                        pad = int(it.get("pad", args.pad))
+                        tol = int(it.get("trim_tol", 16))
+                        crop, (dx_px, dy_px), clipped, bg_meta = auto_trim_with_meta(
+                            crop, pad=pad, tol=tol, preserve_clip_evidence=True
+                        )
+                        adj_x0 = x0 + dx_px / args.scale
+                        adj_y0 = y0 + dy_px / args.scale
+                        if clipped:
+                            print(f"    [警告] P{pno} {name} 裁边前边界触墨（{','.join(clipped)}），"
+                                  f"已保留触边方向不补白以防掩盖裁切，请放宽 box 后重裁")
+                        trim_note = f" [trim origin=({adj_x0:.1f},{adj_y0:.1f})]"
+
+                    _save_png(crop, path, bg=bg_meta)
                     print(f"P{pno:<3} {name:<28} {mode:<8} "
                           f"box=({x0:.1f},{y0:.1f},{x1:.1f},{y1:.1f}) "
-                          f"{crop.size[0]}x{crop.size[1]} -> {path}")
+                          f"{crop.size[0]}x{crop.size[1]}{trim_note} -> {path}")
                 elif mode == "embedded":
-                    crop, note = extract_embedded(reader_box, args.pdf, pno, it)
-                    crop.save(path)
+                    crop, note, bg_meta = extract_embedded(reader_box, args.pdf, pno, it)
+                    _save_png(crop, path, bg=bg_meta)
                     print(f"P{pno:<3} {name:<28} {mode:<8} "
                           f"{note:<26} {crop.size[0]}x{crop.size[1]} -> {path}")
                 elif mode == "grid":
-                    crop, note = extract_grid(reader_box, args.pdf, pno, it)
-                    crop.save(path)
+                    crop, note, bg_meta = extract_grid(reader_box, args.pdf, pno, it)
+                    _save_png(crop, path, bg=bg_meta)
                     print(f"P{pno:<3} {name:<28} {mode:<8} "
                           f"{note:<26} {crop.size[0]}x{crop.size[1]} -> {path}")
                 else:
@@ -409,7 +598,7 @@ def main() -> None:
         for pno, name, msg in skipped:
             print(f"  P{pno} {name}: {msg}")
     if n_ok:
-        print("请逐张目视复核（或用 check_figures.py --contact-sheet 生成缩略图拼图）："
+        print("请用 check_figures.py --dir <目录> --contact-sheet 生成拼图总览并目视复核："
               "四周无半个字、无断掉的边框/箭头、无混入的校徽或正文残片。")
 
 
