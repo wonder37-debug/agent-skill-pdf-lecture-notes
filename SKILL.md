@@ -2,11 +2,11 @@
 name: pdf-lecture-notes-zh
 display_name: 中文PDF课件学习笔记
 display_name_en: Chinese PDF Lecture Notes
-description: 把中文 PDF 课件（大学课程讲义/幻灯片）提炼为结构化中文 Markdown 学习笔记，裁剪并嵌入完整图例。当用户提供课件 PDF 并要求提炼笔记、导出 Markdown、整理讲义、做章节笔记或嵌入图例时使用。
-description_zh: 将中文 PDF 课件提炼为结构化 Markdown 学习笔记，自动裁剪并嵌入完整图例。
-description_en: Convert Chinese PDF lecture slides into structured Markdown study notes with fully cropped figures embedded.
+description: 把中文或双语 PDF 课件（大学课程讲义、幻灯片、教材章节）提炼为结构化中文 Markdown 学习笔记，高清晰裁剪并嵌入完整图例与算法框原图，并支持一键打包校验为独立 ZIP 归档。当用户提供课件/讲义 PDF 并要求整理学习笔记、导出带图 Markdown、提取算法框与图表、总结章节或打包 ZIP 交付时使用。
+description_zh: 将 PDF 课件、讲义或教材章节提炼为结构化中文 Markdown 学习笔记，自动裁剪嵌入完整图例与算法框原图，并支持打包校验为 ZIP。
+description_en: Convert PDF lecture slides or textbook chapters into structured Chinese Markdown study notes with cleanly cropped figures and algorithm boxes, optionally packaged and verified as a ZIP archive.
 category: writing
-version: 1.0.0
+version: 1.1.0
 author: 汪一航
 license: MIT
 compatibility: 需要 python3 及 pdfplumber、pypdfium2、Pillow（见 requirements.txt）
@@ -14,14 +14,14 @@ compatibility: 需要 python3 及 pdfplumber、pypdfium2、Pillow（见 requirem
 
 # 中文 PDF 课件 → Markdown 学习笔记
 
-把课程 PDF 课件转化为结构化、可直接复习的中文 Markdown 笔记；图例（流程图、结构图、示意图等）裁剪为完整图片，嵌入对应知识点下方。
+把课程 PDF 课件、幻灯片或教材章节转化为完整、易懂、可直接复习的中文 Markdown 学习笔记；将图形图例与形式化算法框高清晰裁剪并嵌入对应知识点下方，并支持打包为自包含的 ZIP 归档交付。
 
 ## 适用条件
 
 | 条件 | 说明 |
 | --- | --- |
 | PDF 有文本层 | 文本提取依赖 `pdfplumber`；纯扫描件需先 OCR，不适用本流程 |
-| 图例由图形对象构成 | 位图（images）或矢量（curves/lines/rects）均可，两者裁剪路径不同，见第 3 步 |
+| 图例由图形对象或算法框构成 | 位图（images）、矢量（curves/lines/rects）及带框伪代码算法均支持，裁剪路径见第 3 步 |
 | 页面尺寸动态读取 | 常见 960×540、720×405、1280×720，用 `page.width/height` 读取，不要硬编码 |
 
 ## 环境准备
@@ -35,18 +35,18 @@ python3 -m venv .venv
 # .venv\Scripts\pip install -r requirements.txt
 ```
 
-依赖共三个：`pdfplumber`（文本与图形对象坐标）、`pypdfium2`（整页渲染）、`Pillow`（裁剪与像素统计）。不需要 numpy，逐行/逐列像素统计用 PIL 的 `histogram()` 即可。
+依赖共三个：`pdfplumber`（文本与图形对象坐标）、`pypdfium2`（整页渲染）、`Pillow`（裁剪、自动裁边、拼图总览与像素统计）。不需要 numpy，逐行/逐列像素统计用 PIL 的 `histogram()` 即可。
 
 ## 工作流
 
 ```
-- [ ] 1. 提取文本 + 渲染页面 + 诊断固定角标
-- [ ] 2. 挑选图例页
-- [ ] 3. 裁剪图例（figures.json 驱动）
-- [ ] 4. 目视复核裁剪结果
-- [ ] 5. 撰写 Markdown 笔记
-- [ ] 6. 校验图片引用
-- [ ] 7. 清理中间文件
+- [ ] 1. 通读提取文本 + 渲染页面 + 诊断固定角标
+- [ ] 2. 按两类标准挑选图例与算法框页
+- [ ] 3. 裁剪图例与算法框（figures.json 驱动，支持背景感知自动裁边）
+- [ ] 4. 生成拼图总览（contact sheet）并目视复核裁剪结果
+- [ ] 5. 撰写中文 Markdown 笔记（含通俗改写与课件勘误标注）
+- [ ] 6. 校验图片引用与四边墨迹检测
+- [ ] 7. （可选）打包独立 ZIP 并自动解压复验 + 清理中间文件
 ```
 
 ### 第 1 步：提取文本 + 渲染页面
@@ -63,28 +63,32 @@ python scripts/extract_and_render.py 课件.pdf -o _tmp --scale 3 --diagnose-dec
 
 PPT 型课件通常有两个固定角标（页眉 + 页脚），诊断结果要全部填入 `deco`；漏填会使 auto 模式的裁剪边界一路扩到页边。
 
-PPT 类课件的文本抽取顺序常常错乱（标题与正文穿插），需结合渲染图判断真实版面。
+PPT 类课件的文本抽取顺序常常错乱（标题与正文穿插），需通读全篇并结合渲染图梳理完整知识脉络，确保不遗漏、不断层；仅剔除纯装饰封面、无信息量过渡页或过长冗余推导。
 
-### 第 2 步：挑选图例页
+### 第 2 步：挑选图例与算法框页
 
-只截真图。以下情况不截：
+将课件中值得截取的视觉元素明确分为**两大类**：
 
-- 纯文字页（包括带项目符号的要点罗列）；
+1. **图形图例**：流程图、控制流图（CFG）、几何示意图、结构图、语法树、状态机、时序图、架构图、对比曲线图、带标注的代码对比图、位向量或迭代表、表格化的映射关系图。
+2. **算法过程与形式化算法框**：带框伪代码、编号算法步骤（`Input / Procedure / Output`）、教材或课件中的形式化算法描述。**这类内容一律裁剪原图嵌入，禁止手敲为纯文本代码块**——原图能完整保留数学符号排版、算法编号与视觉扫读体验。
+
+以下情况**不截**：
+
+- 纯文字要点页（包括带项目符号的普通罗列）；
 - 与正文文字完全重复的内容；
 - 目录页、章节分隔页、参考文献页（除非含图）。
 
-值得截的：流程图、结构图、语法树、状态机、时序图、架构图、示意图、带标注的代码对比图、表格化的映射关系图。
-
 同一张图在多页重复出现时只截一次；同一页有多个独立图例时分开裁剪保存，不要合并成一张。
 
-### 第 3 步：裁剪图例
+### 第 3 步：裁剪图例与算法框
 
 核心原则：**宁可截大，不可截破**。裁剪过紧导致标题、箭头、边框、图注被切掉，是最常见的返工原因。不要用手工比例坐标直接下刀。
 
 先区分图例类型，再选对应模式。判据：打开该页 `page.images`，看是否存在面积占比 >10% 的单张大图（PPT 导出型课件典型 15%~40%）：
 
 - 有 → 整块嵌入位图，用 `mode: "bbox"`，直接取该图例自身的 image bbox（加 2~4pt 内边距）；
-- 没有，图形由大量小对象组成 → 矢量线条 + 文字标签绘制，用 `mode: "auto"`。
+- 没有，图形由大量小对象组成 → 矢量线条 + 文字标签绘制，用 `mode: "auto"`；
+- 算法框或带多余空白边距的整块截框 → 可在配置项加上 `"trim": true, "pad": 12`（或命令行传 `--trim --pad 12`），自动识别局部背景色裁去多余边距并补齐统一留白。
 
 编写裁剪配置（完整示例见 [examples/figures.example.json](examples/figures.example.json)），然后执行：
 
@@ -101,7 +105,9 @@ python scripts/crop_figures.py 课件.pdf figures.json -o figures --scale 3
    "masks": [
      {"box": [608.5, 366, 650, 386], "fill": "bg"},
      {"box": [601, 382, 608.5, 386], "fill": [0, 112, 192]}
-   ]}
+   ]},
+  {"page": 15, "name": "fig_alg_1", "mode": "bbox", "box": [48, 72, 672, 368],
+   "trim": true, "pad": 12}
 ]
 ```
 
@@ -125,6 +131,10 @@ python scripts/crop_figures.py 课件.pdf figures.json -o figures --scale 3
 
 精确切边用墨迹扫描（第 6 步 `--ink` / `--col`）：逐行/逐列统计暗像素，找出图例墨迹的真实起止位置，再与邻近文字的行区间比对。例如：图例墨迹止于 330.3pt，下方图注 word 的 `top` 是 339.4pt，则取 332pt 作下边界，既完整又不带半个字。
 
+#### 背景感知自动裁边（`trim: true`）
+
+不少课件底色并非纯白 `(255, 255, 255)`，而是浅灰（如 `#F5F5F5`、`#F2F2F2`）。开启 `"trim": true`（配合 `"pad": 12`）时，脚本会自动采样裁剪图外圈的局部背景色，精准裁去多余空白并在四周补齐统一留白，既紧凑又能通过 `--edges` 四边干净检测。
+
 #### masks：角标压住图例时的局部遮盖
 
 固定校徽可能压住图例一角。不要整体裁窄（会切掉图例另一侧的独立图元），改为局部遮盖：
@@ -136,38 +146,44 @@ python scripts/crop_figures.py 课件.pdf figures.json -o figures --scale 3
 
 #### 命名
 
-脚本把配置中的 `name` 原样用作文件名。例如 `"name": "fig_a"` 会生成 `figures/fig_a.png`。如需 `fig_` 前缀，请在 `name` 中写出。建议用英文小写和下划线，名字体现图例内容。
+脚本把配置中的 `name` 原样用作文件名。例如 `"name": "fig01_cfg"` 会生成 `figures/fig01_cfg.png`，`"name": "fig_alg_reaching_def"` 会生成 `figures/fig_alg_reaching_def.png`。建议用英文小写、序号与下划线，区分普通图例（`fig01_...`）与算法框（`fig_alg_...`）。
 
-### 第 4 步：目视复核裁剪结果
+### 第 4 步：生成拼图总览并目视复核
+
+先生成一张带文件名与尺寸标注的网格拼图总览（contact sheet），一次查看全部裁剪结果：
+
+```bash
+python scripts/check_figures.py --dir figures --contact-sheet _tmp/contact_sheet.png
+```
 
 当前工具链能查看图片时（能看图时用满这一能力，成本远低于返工）：
 
 - 先看整页渲染图（`_tmp/pages/pXX.png`）确认图例与邻近文字的真实版面关系；
-- 逐张打开裁剪结果，确认：四周无半个字、无断掉的边框/箭头、无混入的校徽或正文残片；
+- 打开 `_tmp/contact_sheet.png` 总览全部图例，再针对疑似贴边或文字密集的图逐张放大复核，确认：四周无半个字、无断掉的边框/箭头、无混入的校徽或正文残片、清晰可读；
 - 顺带核准公式：这类课件的公式多为图片，纯文本抽取常丢失或乱序（`∑` 结构散架、下标错位），关键公式必须对照渲染页确认后再写入笔记；
-- 发现问题按 `bbox` 模式重裁或用 `masks` 遮盖，不要带问题交付。
+- 发现问题按 `bbox` 模式重裁、`trim` 调留白或用 `masks` 遮盖，不要带问题交付。
 
 ### 第 5 步：撰写 Markdown 笔记
 
-结构与风格要求：
+文件命名建议：`<课程或章节名>_学习笔记.md`。结构与风格要求：
 
 - 一级标题：`课程名 · 第X章 章节名 · 学习笔记`；
 - 开头用 `>` 引用块注明来源与笔记定位，附目录（锚点链接）；
-- 标题层级合理，章节编号清晰；
-- 优先引用课件原文（中文）概括，不要擅自改写术语；
-- 重点、难点加粗，并用 `>` 引用块附加解释与注解（"难点提示 / 注"）；
-- 善用表格做对比归纳；
-- 图例放在对应知识点正下方，用相对路径 `![说明](figures/xxx.png)`；
+- 标题层级合理，章节编号清晰，使用标准 LaTeX 数学公式；
+- **保留准确术语 + 通俗中文表达**：不要擅自篡改专业术语，但要把 PPT 中生硬、跳跃的短语改写为通俗流畅、易于理解的中文，保留有助理解的例题，并在难点处用 `>` 引用块补充解释（"难点提示 / 注"）；
+- **课件勘误**：若原课件中存在明显笔误或公式疏漏（如下标错位、集合符号写反、边界条件笔误），笔记中应写出数学正确的版本，并附一句简短说明标出原课件勘误；
+- 善用 Markdown 表格做多方法对比归纳；
+- 图例与算法框放在对应知识点正下方，使用相对路径 `![说明](figures/xxx.png)`；**已嵌入算法框原图的，不要再在正文中重复手抄一遍同内容的文字版伪代码**；
 - 章末附「重点回顾与易混淆点」与「课后自检清单」（`- [ ]` 形式）。
 
-### 第 6 步：校验图片引用
+### 第 6 步：校验图片引用与四边墨迹
 
 ```bash
-python scripts/check_figures.py 笔记.md           # 路径与可加载性校验
+python scripts/check_figures.py 笔记.md           # 路径、可加载性与孤儿文件校验
 python scripts/check_figures.py 笔记.md --edges   # 四边墨迹检测（推荐，必跑）
 ```
 
-第一句校验笔记引用的图片全部存在且能被 PIL 加载（0 缺失才通过），并列出 `figures/` 下未被引用的孤儿文件。
+第一句校验笔记引用的图片全部存在且能被 PIL 加载（0 缺失才通过），并列出 `figures/` 下未被引用的孤儿文件（加 `--strict-orphans` 可将孤儿文件视为失败）。
 
 **`--edges` 是客观完整性判据，不能只靠目视复核**：它检查每张图**四边最外 3px 内是否有墨迹**，四边全 0 才算干净。边缘有墨迹 = 要么混入了页外元素（正文列、校徽、页脚色带），要么图例内容被裁掉了。
 
@@ -182,14 +198,27 @@ python scripts/check_figures.py 笔记.md --col figures/fig_a.png --x0 58 --scal
 
 **用 `--ink` 找上下边界时，要扫出"连续空白行区间"再取边界值**，不要凭肉眼估——正文行之间、图注与正文之间通常都只有 **4~8pt** 的空白带。定位步骤：先扫一遍打印逐行墨迹，找到 `dark=0` 的连续行区间，取该空白带**偏上**的位置作为 `y1`（保住图注、避开正文）。
 
-### 第 7 步：清理中间文件
+### 第 7 步：（可选）打包 ZIP 复验与清理中间文件
 
-删除 `_tmp/` 等全部中间产物，只保留最终 Markdown 与 `figures/`。不要删除用户的历史产出或原始课件，那些不是临时文件。
+需要交付独立压缩包（Markdown + 配图随身携带、直接发给他人或导入阅读器）时，运行：
+
+```bash
+python scripts/package_notes.py 笔记.md -o 笔记.zip --check-edges
+```
+
+脚本会自动完成三步闭环：
+1. 打包前校验全部 `![...](...)` 引用存在、Pillow 可正常加载、无孤儿图片（可选 `--check-edges` 同步检查四边干净）；
+2. 将 `<笔记名>.md` 与全部引用图片按相对路径打入 `<笔记名>.zip`；
+3. 自动解压到临时目录并重新校验全部相对路径与像素读取，确认解压即看、零断链。
+
+最后删除 `_tmp/` 等全部中间产物，只保留最终 Markdown、`figures/`（及按需生成的 `.zip`）。不要删除用户的历史产出或原始课件，那些不是临时文件。
 
 ## 常见问题
 
 | 问题 | 处理 |
 |----|------|
+| 算法框被手敲成纯文本代码块，符号错乱难扫读 | 形式化算法框（Input/Procedure/Output）一律裁剪原图嵌入，且不要在插图后再重复手抄文字版 |
+| 非纯白课件底色（如 `#F5F5F5`/`#F2F2F2`）切白边失效 | 开启 `"trim": true, "pad": 12`，自动检测局部背景色裁边并补齐统一留白 |
 | 裁剪过紧、内容截断 | 用 auto 模式的零截断算法；宁可截大，不可截破 |
 | 只按 images bbox 裁，矢量图被切掉大半 | 种子框必须纳入 curves/lines/rects |
 | 裁剪框被拉到接近整页 | 通栏装饰线混入种子框（面积接近 0，面积阈值挡不住）；auto 模式已自动剔除 |
@@ -198,9 +227,9 @@ python scripts/check_figures.py 笔记.md --col figures/fig_a.png --x0 58 --scal
 | 图例底部与下方正文重叠 1~2pt，裁出半个字 | 用逐行墨迹扫描找图例墨迹真实下界，与正文 word 的 `top` 比对后定边界 |
 | 遮盖矩形压进图例本体、啃掉边框 | 遮盖只能从图例本体边界之外起笔，先用列扫描量出确切列 |
 | 吸收只做一轮，扩张后又切到新词 | 吸收必须循环到不动点 |
-| PPT 文本抽取顺序错乱、公式丢失 | 结合渲染图判断版面，关键公式对照渲染页核准 |
-| 截了纯文字页或与正文重复的图 | 执行第 2 步"只截真图"标准 |
-| 图片路径用了绝对路径 | 用 `figures/xxx.png` 相对路径，便于笔记整体移动 |
+| PPT 文本抽取顺序错乱、公式丢失或课件本身有笔误 | 结合渲染图核准公式；发现原课件明显笔误时写正确版本并附简短勘误注 |
+| 截了纯文字页或与正文重复的图 | 执行第 2 步"图形图例 + 算法框"筛选标准 |
+| 图片路径用了绝对路径或发给别人后图片断链 | 一律用相对路径，需要分发时用 `scripts/package_notes.py` 打包 ZIP 并自动解压复验 |
 | 只靠目视复核、被看图工具的缓存旧图骗了 | 重裁后立刻看图可能看到上一版 → 必须跑 `check_figures.py --edges` 做客观检测 |
 | 裁剪框底部混进页脚色带（横贯页面的彩色带） | 页脚带通常在 y ≥ 399.5pt（页高 405）→ `y1` 取 ≤ 398；量墨迹时也要排除 y≥399 的行 |
 | 图注与正文行分不清，`y1` 取错带进半行正文 | 逐行墨迹统计找**连续空白行区间**再取边界；两者之间常只有 4~8pt 空白，不能凭肉眼估 |
@@ -215,9 +244,10 @@ python scripts/check_figures.py 笔记.md --col figures/fig_a.png --x0 58 --scal
 ├── README.md                   # 面向人的介绍与快速开始
 ├── requirements.txt            # pdfplumber / pypdfium2 / Pillow
 ├── examples/
-│   └── figures.example.json    # 裁剪配置示例（auto / bbox / masks）
+│   └── figures.example.json    # 裁剪配置示例（auto / bbox / masks / trim）
 └── scripts/
     ├── extract_and_render.py   # 第 1 步：抽文本 + 图形统计 + 整页渲染 + 角标诊断
-    ├── crop_figures.py         # 第 3 步：配置驱动的图例裁剪
-    └── check_figures.py        # 第 6 步：引用校验 + 墨迹扫描
+    ├── crop_figures.py         # 第 3 步：配置驱动的图例裁剪（含背景感知自动裁边）
+    ├── check_figures.py        # 第 4/6 步：拼图总览（contact sheet）+ 引用校验 + 四边/墨迹扫描
+    └── package_notes.py        # 第 7 步（可选）：ZIP 打包 + 解压复验
 ```

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""步骤 3：配置驱动的图例裁剪（情形 A 自动 bbox / 情形 B 精确框 + 局部遮盖）。
+"""步骤 3：配置驱动的图例裁剪（情形 A 自动 bbox / 情形 B 精确框 + 局部遮盖 + 背景感知裁边）。
 
 用法:
     python scripts/crop_figures.py 课件.pdf figures.json -o figures --scale 3
+    python scripts/crop_figures.py 课件.pdf figures.json -o figures --scale 3 --trim --pad 12
 
-figures.json 为数组，每项支持三种模式：
+figures.json 为数组，每项支持以下配置：
 
     [
       {"page": 3,  "name": "fig_a", "mode": "bbox", "box": [173, 68, 524, 221]},
@@ -13,28 +14,35 @@ figures.json 为数组，每项支持三种模式：
        "masks": [
          {"box": [608.5, 366, 650, 386],   "fill": "bg"},
          {"box": [601, 382, 608.5, 386],   "fill": [0, 112, 192]}
-       ]}
+       ]},
+      {"page": 12, "name": "fig_alg_1", "mode": "bbox", "box": [40, 80, 680, 360],
+       "trim": true, "pad": 12}
     ]
 
 字段说明:
-    page    1 起的页码
-    name    输出文件名（不含扩展名），建议 fig_<语义名>
-    mode    "auto" = 情形 A：图形对象联合 bbox + 文字吸收到不动点（零截断）
-            "bbox" = 情形 B：直接给定精确框（整块嵌入位图用这个）
-    box     mode=bbox 时的裁剪框 [x0, y0, x1, y1]，单位 pt
-    margin  mode=auto 时的外扩缓冲（默认 40pt）
-    deco    mode=auto 时排除的固定角标 bbox 列表，如 [[826.8, 9.8, 956.3, 63.2]]
-    masks   可选。裁剪后局部遮盖：fill 为 "bg"（采样页面背景色）或 [r, g, b]
+    page      1 起的页码
+    name      输出文件名（不含扩展名），建议 fig_<语义名> 或 fig_alg_<语义名>
+    mode      "auto" = 情形 A：图形对象联合 bbox + 文字吸收到不动点（零截断）
+              "bbox" = 情形 B：直接给定精确框（整块嵌入位图/算法框用这个）
+    box       mode=bbox 时的裁剪框 [x0, y0, x1, y1]，单位 pt
+    margin    mode=auto 时的外扩缓冲（默认 40pt）
+    deco      mode=auto 时排除的固定角标 bbox 列表，如 [[826.8, 9.8, 956.3, 63.2]]
+    masks     可选。裁剪后局部遮盖：fill 为 "bg"（采样页面背景色）或 [r, g, b]
+    trim      可选（默认 false）。自动检测局部背景色（兼容非纯白底如 #F5F5F5/#F2F2F2），
+              裁去多余空白边距并补齐统一留白
+    pad       可选（默认 12px）。trim=true 时四周补齐的统一留白像素数
+    trim_tol  可选（默认 16）。trim=true 时判定背景色的 RGB 容差
 """
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 
 import pdfplumber
 import pypdfium2 as pdfium
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 
 class NoFigureObjects(Exception):
@@ -60,6 +68,54 @@ def intersects(a, b):
 def contains(outer, inner):
     return (outer[0] <= inner[0] and outer[1] <= inner[1]
             and outer[2] >= inner[2] and outer[3] >= inner[3])
+
+
+def detect_bg_color(img: Image.Image) -> tuple[int, int, int]:
+    """检测图像局部背景色，兼容非纯白课件底色（如 #F5F5F5 / #F2F2F2）。
+
+    优先统计四边外圈像素的众数（比全图众数更能避开大面积色块图元）；
+    退化时使用整图众数。
+    """
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    px = rgb.load()
+    border = Counter()
+    for x in range(w):
+        border[px[x, 0]] += 1
+        border[px[x, h - 1]] += 1
+    for y in range(1, h - 1):
+        border[px[0, y]] += 1
+        border[px[w - 1, y]] += 1
+    if border:
+        return border.most_common(1)[0][0]
+    colors = rgb.getcolors(maxcolors=1 << 24)
+    if colors:
+        return max(colors, key=lambda t: t[0])[1]
+    return px[min(2, w - 1), min(2, h - 1)]
+
+
+def auto_trim(img: Image.Image, pad: int = 12, tol: int = 16) -> Image.Image:
+    """背景感知自动裁边并补齐统一留白。
+
+    不假设背景是纯白 (255, 255, 255)，而是先检测局部背景色，
+    再以 RGB 容差 tol 找出所有前景像素的紧致外接框，最后四周补 pad 像素背景色。
+    """
+    rgb = img.convert("RGB")
+    bg = detect_bg_color(rgb)
+    bg_img = Image.new("RGB", rgb.size, bg)
+    diff = ImageChops.difference(rgb, bg_img)
+    # 任意通道差值 > tol 即视为前景
+    r, g, b = diff.split()
+    mask = ImageChops.lighter(ImageChops.lighter(r, g), b).point(
+        lambda v: 255 if v > tol else 0
+    )
+    bbox = mask.getbbox()
+    if not bbox:
+        return img
+    trimmed = rgb.crop(bbox)
+    if pad > 0:
+        trimmed = ImageOps.expand(trimmed, border=pad, fill=bg)
+    return trimmed
 
 
 def auto_bbox(page, deco, margin):
@@ -207,6 +263,10 @@ def main() -> None:
     ap.add_argument("-o", "--out", default="figures", help="图例输出目录")
     ap.add_argument("--scale", type=float, default=3.0, help="渲染倍率（默认 3）")
     ap.add_argument("--margin", type=float, default=40, help="mode=auto 的外扩缓冲 pt")
+    ap.add_argument("--trim", action="store_true",
+                    help="全局开启背景感知自动裁边并补齐统一留白（单图也可通过 trim 字段开启）")
+    ap.add_argument("--pad", type=int, default=12,
+                    help="开启自动裁边时四周补齐的统一留白像素数（默认 12）")
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
@@ -239,11 +299,18 @@ def main() -> None:
                                  int(x1 * args.scale), int(y1 * args.scale)))
                 apply_masks(crop, it.get("masks"), args.scale, x0, y0)
 
+                do_trim = it.get("trim", args.trim)
+                if do_trim:
+                    pad = int(it.get("pad", args.pad))
+                    tol = int(it.get("trim_tol", 16))
+                    crop = auto_trim(crop, pad=pad, tol=tol)
+
                 path = os.path.join(args.out, f'{it["name"]}.png')
                 crop.save(path)
+                trim_tag = " [trim]" if do_trim else ""
                 print(f'P{pno:<3} {it["name"]:<28} {mode:<5} '
                       f'box=({x0:.1f},{y0:.1f},{x1:.1f},{y1:.1f}) '
-                      f'{crop.size[0]}x{crop.size[1]} -> {path}')
+                      f'{crop.size[0]}x{crop.size[1]}{trim_tag} -> {path}')
                 n_ok += 1
             except NoFigureObjects as e:
                 skipped.append((pno, name, str(e)))
@@ -256,8 +323,8 @@ def main() -> None:
         for pno, name, msg in skipped:
             print(f"  P{pno} {name}: {msg}")
     if n_ok:
-        print("请逐张目视复核：四周无半个字、无断掉的边框/箭头、"
-              "无混入的校徽或正文残片。")
+        print("请用 check_figures.py --dir <目录> --contact-sheet 生成拼图总览并目视复核："
+              "四周无半个字、无断掉的边框/箭头、无混入的校徽或正文残片。")
 
 
 if __name__ == "__main__":
