@@ -24,5 +24,23 @@
       {"box": [608.5, 366, 650, 386], "fill": "bg"},
       {"box": [601, 382, 608.5, 386], "fill": [0, 112, 192]}
     ]
+  },
+  {
+    "_comment": "mode=embedded：直接提取 PDF 页面底层的原生高清位图（默认选面积最大者，也可用 image_index 指定）。适合算法框图被 PPT 放大批注框遮挡、或被校徽压住的情形。",
+    "page": 37,
+    "name": "fig_alg_example_embedded",
+    "mode": "embedded",
+    "trim": true,
+    "pad": 16
+  },
+  {
+    "_comment": "mode=grid：将同一页中的多张原生子图（如 4 轮迭代图）按指定顺序拼成紧凑的 cols 列网格，避免错位留白与校徽压字。",
+    "page": 44,
+    "name": "fig_example_grid",
+    "mode": "grid",
+    "cols": 2,
+    "order": [1, 2, 0, 3],
+    "min_size": [300, 250],
+    "pad": 24
   }
 ]
