@@ -6,12 +6,12 @@
     python scripts/package_notes.py 笔记.md -o 输出/笔记.zip --check-edges
 
 功能:
-    1) 打包前校验：确认笔记中每一条 ![...](...) 图片引用都存在、可被 Pillow
-       正常打开，且配图目录无多余孤儿文件（可用 --allow-orphans 放宽）；
-    2) 打包归档：按相对路径把 Markdown 与所有引用图片写入 ZIP（保留 figures/
-       或 images/ 子目录结构），便于发送或在任意 Markdown 阅读器中解压即看；
+    1) 打包前校验：确认笔记中每一条本地图片引用语法有效、均位于笔记目录内部、
+       存在且可被 Pillow 正常打开，且配图目录无多余孤儿图片（可用 --allow-orphans 放宽）；
+    2) 打包归档：校验输出路径不会覆盖任何输入文件后，按相对路径把 Markdown 与
+       所有引用图片写入 ZIP（保留 figures/ 或 images/ 子目录结构）；
     3) 解压复验：将生成的 ZIP 解压到临时目录，重新校验解压后的 Markdown 与
-       全部图片引用，确保归档完整、无断链。
+       全部图片引用，并用 Pillow load() 实测像素数据可读。
 """
 from __future__ import annotations
 
@@ -23,7 +23,12 @@ import zipfile
 
 from PIL import Image
 
-from check_figures import check_refs, edge_scan, extract_md_refs
+from check_figures import (
+    check_refs,
+    edge_scan,
+    extract_md_refs_checked,
+    validate_contained_rel_ref,
+)
 
 
 def package_and_verify(
@@ -49,20 +54,33 @@ def package_and_verify(
         print("\n[中止] 打包前校验未通过，未生成 ZIP。")
         return rc
 
-    refs = extract_md_refs(md_abs)
+    refs, syntax_errors = extract_md_refs_checked(md_abs)
+    if syntax_errors:
+        print("\n[中止] 存在无法解析或不支持的本地图片引用，未生成 ZIP。")
+        return 1
+
     seen: set[str] = set()
     rel_imgs: list[str] = []
     for r in refs:
-        norm = os.path.normpath(r.lstrip("./")).replace("\\", "/")
-        if norm.startswith("..") or os.path.isabs(norm):
-            print(f"[错误] 发现非目录内相对路径图片引用：{r}，无法安全打包进 ZIP。")
+        rel, err = validate_contained_rel_ref(base, r)
+        if err or rel is None:
+            print(f"[错误] {err}，无法安全打包进 ZIP。")
             return 1
-        if norm not in seen:
-            seen.add(norm)
-            rel_imgs.append(norm)
+        if rel not in seen:
+            seen.add(rel)
+            rel_imgs.append(rel)
 
     print("\n=== [2/3] 生成 ZIP 归档 ===")
     zip_abs = os.path.abspath(zip_path)
+    zip_real = os.path.normcase(os.path.realpath(zip_abs))
+    for src in [md_abs] + [os.path.join(base, rel) for rel in rel_imgs]:
+        src_real = os.path.normcase(os.path.realpath(src))
+        if zip_real == src_real or (
+            os.path.exists(zip_abs) and os.path.exists(src) and os.path.samefile(zip_abs, src)
+        ):
+            print(f"[错误] 输出 ZIP 与输入文件为同一文件，已拒绝覆盖：{zip_path}")
+            return 1
+
     os.makedirs(os.path.dirname(zip_abs), exist_ok=True)
     with zipfile.ZipFile(zip_abs, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(md_abs, arcname=md_name)
@@ -80,7 +98,6 @@ def package_and_verify(
             print("[错误] 解压后未找到 Markdown 笔记文件。")
             return 1
         v_rc = check_refs(extracted_md, strict_orphans=True)
-        # 额外确认每张解压出的图片均可完整加载像素数据
         for rel in rel_imgs:
             with Image.open(os.path.join(tmpdir, rel)) as im:
                 im.load()
@@ -97,7 +114,7 @@ def main() -> int:
     ap.add_argument("md", help="Markdown 笔记路径")
     ap.add_argument("-o", "--out", help="输出 ZIP 路径（默认与笔记同名 .zip）")
     ap.add_argument("--allow-orphans", action="store_true",
-                    help="允许图片目录存在未被笔记引用的孤儿文件（默认严格禁止）")
+                    help="允许图片目录存在未被笔记引用的孤儿图片（默认严格禁止）")
     ap.add_argument("--check-edges", action="store_true",
                     help="打包前额外执行四边墨迹检测（--edges）")
     args = ap.parse_args()
